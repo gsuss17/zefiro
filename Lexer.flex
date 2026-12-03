@@ -1,17 +1,17 @@
 import java_cup.runtime.Symbol;
 
 /**
- * Especificación léxica para el lenguaje Zefiro (JFlex).
- * Emite tokens compatibles con el analizador sintáctico generado por CUP.
+ * Especificación léxica para el lenguaje Zefiro usando JFlex (Generador de Analizadores Léxicos para Java).
+ * Emite tokens compatibles con el analizador sintáctico generado por CUP (Constructor de Analizadores Sintácticos para Java).
  */
 %%
 
 %class Lexer
 %public
-%cup
-%unicode
-%line
-%column
+%cup     /* Integra el lexer con java_cup.runtime.Symbol */
+%unicode /* Soporta caracteres Unicode (acentos, ñ, etc.) */
+%line    /* Habilita conteo automático de línea (yyline) */
+%column  /* Habilita conteo automático de columna (yycolumn) */
 
 %{
   public int erroresLexicos = 0;
@@ -20,6 +20,7 @@ import java_cup.runtime.Symbol;
   private int comentarioLinea = 0;
   private int comentarioColumna = 0;
 
+  // JFlex cuenta líneas y columnas desde 0; se suma 1 para reportar posiciones humanas
   private Symbol symbol(int type) {
     return new Symbol(type, yyline + 1, yycolumn + 1, yytext());
   }
@@ -28,23 +29,27 @@ import java_cup.runtime.Symbol;
     return new Symbol(type, yyline + 1, yycolumn + 1, value);
   }
 
+  // Incrementan el contador y devuelven sym.error para que Main reporte el fallo léxico
   private Symbol errorLexico(String lexema) {
     erroresLexicos++;
     return symbol(sym.error, lexema);
   }
 
+  // Sobrecarga para reportar errores con una posición distinta a la actual (ej. /* sin cerrar)
   private Symbol errorLexico(int linea, int columna, String lexema) {
     erroresLexicos++;
     return new Symbol(sym.error, linea, columna, lexema);
   }
 %}
 
+/* Estado exclusivo para ignorar comentarios de bloque */
 %state COMENTARIO_BLOQUE
 
 /* --- Expresiones Regulares Base --- */
 LetraMin          = [a-z]
 LetraMay          = [A-Z]
 Digito            = [0-9]
+/* Identificadores deben iniciar en minúscula */
 Id                = {LetraMin}({LetraMin}|{LetraMay}|{Digito}|_)*
 Entero            = {Digito}+
 Decimal           = {Digito}+\.{Digito}+
@@ -123,23 +128,25 @@ IdInvalido        = {LetraMay}[a-zA-Z0-9_]*
     /* Espacios y Comentarios */
     {Espacio}         { /* Ignorar */ }
     {Comentario}      { /* Ignorar comentario de línea */ }
+    /* Al abrir comentario de bloque guarda su posición por si falta el cierre antes del Fin de Archivo (EOF) */
     "/*"              {
         comentarioLinea = yyline + 1;
         comentarioColumna = yycolumn + 1;
         yybegin(COMENTARIO_BLOQUE);
     }
 
-    /* Recuperación de Errores Léxicos */
+    /* Recuperación de Errores Léxicos: el orden importa para diagnosticar el fallo exacto */
     {DecimalInvalido} { return errorLexico(yytext()); }
     {CadenaSinCerrar} { return errorLexico(yytext()); }
     {IdInvalido}      { return errorLexico(yytext()); }
-    .                 { return errorLexico(yytext()); }
+    .                 { return errorLexico(yytext()); } /* Cualquier otro carácter desconocido */
 }
 
 <COMENTARIO_BLOQUE> {
     "*/"              { yybegin(YYINITIAL); }
     [^*]+             { /* Ignorar contenido del comentario */ }
     "*"               { /* Ignorar asterisco suelto */ }
+    /* Si llega al fin de archivo sin cierre, reporta la línea/columna donde se abrió */
     <<EOF>>           {
         yybegin(YYINITIAL);
         return errorLexico(comentarioLinea, comentarioColumna, "/*");

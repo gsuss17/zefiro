@@ -8,38 +8,44 @@ import java.util.Objects;
 import java.util.Scanner;
 
 /**
- * Intérprete de recorrido sobre el AST para el lenguaje Zefiro.
- * Ejecuta funciones, ámbitos léxicos, ciclos, condicionales y E/S en consola.
+ * Intérprete de recorrido sobre el Árbol de Sintaxis Abstracta (AST) para Zefiro.
+ * Ejecuta funciones, ámbitos léxicos, ciclos, condicionales y Entrada/Salida (E/S) en consola.
  */
 public class Interprete {
-    // Señales internas de control de flujo para desenrollar bloques sin acoplar cada nodo
+    // Excepciones internas para cortar la ejecución normal ante ROMPER, CONTINUAR o RETORNAR
     private static class SenalRomper extends RuntimeException {}
     private static class SenalContinuar extends RuntimeException {}
     private static class SenalRetornar extends RuntimeException {
-        final Object valor;
+        final Object valor; // Valor devuelto por la función
         SenalRetornar(Object valor) { this.valor = valor; }
     }
 
+    // Error controlado en tiempo de ejecución (ej. división entre cero)
     public static class ErrorEjecucion extends RuntimeException {
         ErrorEjecucion(String msg) { super(msg); }
     }
 
+    // Guarda las variables activas (valor y tipo) de un bloque o llamada a función
     private static class Ambito {
         final Map<String, Object> valores = new LinkedHashMap<>();
         final Map<String, String> tipos = new LinkedHashMap<>();
     }
 
+    // Mapa de funciones por nombre y pila de ámbitos activos en tiempo de ejecución
     private final Map<String, Nodo> funciones = new LinkedHashMap<>();
     private Deque<Ambito> pilaAmbitos = new ArrayDeque<>();
     private final Scanner scanner;
 
+    // Inicializa el lector de consola en Formato de Transformación Unicode de 8 bits (UTF-8)
     public Interprete() {
         this.scanner = new Scanner(System.in, "UTF-8");
     }
 
+    // Registra las funciones del programa, crea el ámbito global y ejecuta las sentencias principales
     public void ejecutar(Nodo raiz) {
         if (raiz == null) return;
 
+        // Guarda cada nodo FUNCION en el mapa para poder invocarlas por nombre
         Nodo listaFunciones = raiz.buscarHijo("LISTA_FUNCIONES");
         if (listaFunciones != null) {
             for (Nodo fn : listaFunciones.buscarHijos("FUNCION")) {
@@ -50,11 +56,13 @@ public class Interprete {
             }
         }
 
+        // Reinicia la pila con el ámbito global y ejecuta el bloque principal
         pilaAmbitos = new ArrayDeque<>();
         pilaAmbitos.push(new Ambito());
         ejecutarListaSentencias(raiz.buscarHijo("LISTA_SENTENCIAS"));
     }
 
+    // Ejecuta secuencialmente cada sentencia de un bloque
     private void ejecutarListaSentencias(Nodo lista) {
         if (lista == null) return;
         for (Nodo s : lista.buscarHijos("SENTENCIA")) {
@@ -62,6 +70,7 @@ public class Interprete {
         }
     }
 
+    // Despacha la sentencia actual al método que la ejecuta
     private void ejecutarSentencia(Nodo s) {
         if (s.hijos.isEmpty()) return;
         Nodo principal = s.hijos.get(0);
@@ -87,18 +96,20 @@ public class Interprete {
         }
     }
 
+    // Crea las variables en el ámbito actual con su expresión inicial o valor por defecto
     private void ejecutarDeclaracion(Nodo decl) {
         Nodo nodoTipo = decl.buscarHijo("TIPO");
         Nodo listaVars = decl.buscarHijo("LISTA_VARS");
         if (nodoTipo == null || listaVars == null) return;
 
         String tipo = nodoTipo.hijos.get(0).valor;
-        Ambito actual = pilaAmbitos.peek();
+        Ambito actual = pilaAmbitos.peek(); // Se declaran siempre en el ámbito más interno activo
 
         for (Nodo item : listaVars.buscarHijos("VAR_ITEM")) {
             Nodo nodoId = item.buscarHijo("ID");
             if (nodoId == null) continue;
 
+            // Si tiene '=' evalúa la expresión inicial; si no, asigna valor neutro (0, 0.0, "", FALSO)
             Object valor = (item.hijos.size() >= 3)
                            ? ajustarTipo(tipo, evaluarExpresion(item.hijos.get(2)))
                            : valorPorDefecto(tipo);
@@ -107,6 +118,7 @@ public class Interprete {
         }
     }
 
+    // Evalúa la expresión derecha y actualiza la variable en el ámbito donde fue declarada
     private void ejecutarAsignacion(Nodo asig) {
         if (asig.hijos.size() < 3) return;
         String nombre = asig.hijos.get(0).valor;
@@ -117,9 +129,11 @@ public class Interprete {
         }
     }
 
+    // Evalúa la condición y ejecuta el bloque SI o el SINO dentro de un ámbito nuevo
     private void ejecutarCondicional(Nodo condNode) {
+        // Evalúa la condición (hijo 2 en: SI, (, cond, ), ...)
         boolean condicion = Boolean.TRUE.equals(evaluarExpresion(condNode.hijos.get(2)));
-        List<Nodo> bloques = condNode.buscarHijos("LISTA_SENTENCIAS");
+        List<Nodo> bloques = condNode.buscarHijos("LISTA_SENTENCIAS"); // [0] = rama SI, [1] = rama SINO
 
         Nodo bloqueObjetivo = null;
         if (condicion && !bloques.isEmpty()) {
@@ -129,15 +143,16 @@ public class Interprete {
         }
 
         if (bloqueObjetivo != null) {
-            pilaAmbitos.push(new Ambito());
+            pilaAmbitos.push(new Ambito()); // Abre ámbito propio para el bloque elegido
             try {
                 ejecutarListaSentencias(bloqueObjetivo);
             } finally {
-                pilaAmbitos.pop();
+                pilaAmbitos.pop(); // Garantiza cerrar el ámbito aunque haya RETORNAR o ROMPER
             }
         }
     }
 
+    // Repite el cuerpo mientras la condición sea verdadera, atendiendo CONTINUAR y ROMPER
     private void ejecutarCicloMientras(Nodo ciclo) {
         Nodo exprCond = ciclo.hijos.get(2);
         Nodo cuerpo = ciclo.buscarHijo("LISTA_SENTENCIAS");
@@ -156,12 +171,14 @@ public class Interprete {
         }
     }
 
+    // Ejecuta inicialización, evalúa condición, corre el cuerpo y aplica el paso en cada vuelta
     private void ejecutarCicloPara(Nodo para) {
         Nodo init = para.hijos.get(2);
         Nodo cond = para.hijos.get(4);
         Nodo paso = para.hijos.get(6);
         Nodo cuerpo = para.buscarHijo("LISTA_SENTENCIAS");
 
+        // Ámbito externo para la variable de control (ej. ENTERO i = 0) y ámbito interno por iteración
         pilaAmbitos.push(new Ambito());
         try {
             if ("DECLARACION".equals(init.etiqueta)) {
@@ -176,7 +193,7 @@ public class Interprete {
                 try {
                     ejecutarListaSentencias(cuerpo);
                 } catch (SenalContinuar c) {
-                    // Continuar ejecutando el paso antes de reevaluar la condición
+                    // Si hay CONTINUAR, igual debe ejecutarse el paso antes de la siguiente vuelta
                 } catch (SenalRomper r) {
                     romper = true;
                 } finally {
@@ -190,6 +207,7 @@ public class Interprete {
         }
     }
 
+    // Lee una línea de consola y la convierte al tipo de la variable destino
     private void ejecutarLectura(Nodo lect) {
         Nodo nodoId = lect.buscarHijo("ID");
         if (nodoId == null) return;
@@ -229,10 +247,12 @@ public class Interprete {
         }
     }
 
+    // Evalúa la expresión de IMPRIMIR(...) y la muestra en consola
     private void ejecutarEscritura(Nodo esc) {
         System.out.println(formatearValor(evaluarExpresion(esc.hijos.get(2))));
     }
 
+    // Evalúa argumentos, crea un ámbito limpio para la función, la ejecuta y captura RETORNAR
     private Object ejecutarLlamadaFuncion(Nodo llamada) {
         Nodo nodoId = llamada.buscarHijo("ID");
         Nodo fn = funciones.get(nodoId.valor);
@@ -240,6 +260,7 @@ public class Interprete {
             throw new ErrorEjecucion("Línea " + nodoId.linea + ": Función '" + nodoId.valor + "' no encontrada.");
         }
 
+        // Evalúa primero los argumentos en el ámbito del llamador antes de cambiar de pila
         List<Object> argsEvaluados = new ArrayList<>();
         Nodo listaArgs = llamada.buscarHijo("LISTA_ARGUMENTOS");
         if (listaArgs != null) {
@@ -250,6 +271,7 @@ public class Interprete {
             }
         }
 
+        // Carga los parámetros recibidos en el ámbito inicial de la función
         Ambito ambitoFn = new Ambito();
         Nodo listaParams = fn.buscarHijo("LISTA_PARAMETROS");
         if (listaParams != null) {
@@ -262,7 +284,7 @@ public class Interprete {
             }
         }
 
-        // Aísla la pila de ámbitos durante la llamada y la restaura al regresar
+        // Aísla la pila de ámbitos para que la función no vea variables locales del llamador
         Deque<Ambito> pilaAnterior = pilaAmbitos;
         pilaAmbitos = new ArrayDeque<>();
         pilaAmbitos.push(ambitoFn);
@@ -273,13 +295,15 @@ public class Interprete {
         try {
             ejecutarListaSentencias(fn.buscarHijo("LISTA_SENTENCIAS"));
         } catch (SenalRetornar ret) {
+            // Captura el valor devuelto por RETORNAR y corta la ejecución de la función
             resultado = "VACIO".equals(tipoRet) ? null : ajustarTipo(tipoRet, ret.valor);
         } finally {
-            pilaAmbitos = pilaAnterior;
+            pilaAmbitos = pilaAnterior; // Siempre restaura la pila original del llamador
         }
         return resultado;
     }
 
+    // Evalúa cualquier expresión (literales, variables, llamadas, unarios, paréntesis y binarios)
     private Object evaluarExpresion(Nodo expr) {
         if (expr == null) return null;
 
@@ -304,10 +328,12 @@ public class Interprete {
                 return null;
         }
 
+        // Expresión entre paréntesis: evalúa directamente el nodo interno
         if (expr.hijos.size() == 3 && "DEL_PAR_IZQ".equals(expr.hijos.get(0).etiqueta)) {
             return evaluarExpresion(expr.hijos.get(1));
         }
 
+        // Operadores unarios (NO y '-' negativo)
         if (expr.hijos.size() == 2) {
             String op = expr.hijos.get(0).etiqueta;
             Object val = evaluarExpresion(expr.hijos.get(1));
@@ -319,10 +345,11 @@ public class Interprete {
             }
         }
 
+        // Operadores binarios (dos operandos y un operador al centro)
         if (expr.hijos.size() == 3) {
             String op = expr.hijos.get(1).etiqueta;
 
-            // Evaluación en cortocircuito estilo Java para Y / O
+            // Evaluación en cortocircuito estilo Java: si el primer lado basta, no evalúa el segundo
             if ("OP_Y".equals(op)) {
                 return Boolean.TRUE.equals(evaluarExpresion(expr.hijos.get(0)))
                     && Boolean.TRUE.equals(evaluarExpresion(expr.hijos.get(2)));
@@ -332,6 +359,7 @@ public class Interprete {
                     || Boolean.TRUE.equals(evaluarExpresion(expr.hijos.get(2)));
             }
 
+            // Para el resto de operadores sí se evalúan ambos lados antes de operar
             Object v1 = evaluarExpresion(expr.hijos.get(0));
             Object v2 = evaluarExpresion(expr.hijos.get(2));
             return evaluarBinaria(op, v1, v2, expr.linea);
@@ -339,6 +367,7 @@ public class Interprete {
         return null;
     }
 
+    // Resuelve operaciones aritméticas, concatenación con '+' y comparaciones relacionales/igualdad
     private Object evaluarBinaria(String op, Object v1, Object v2, int linea) {
         switch (op) {
             case "OP_SUMA":
@@ -374,6 +403,7 @@ public class Interprete {
         }
     }
 
+    // Si ambos operandos son enteros devuelve Integer; si alguno es decimal promueve a Double
     private Number operarNumero(String op, Object v1, Object v2, int linea) {
         boolean esDecimal = (v1 instanceof Double || v2 instanceof Double);
         if (esDecimal) {
@@ -409,6 +439,7 @@ public class Interprete {
         }
     }
 
+    // Busca la variable desde el ámbito más interno hacia el externo
     private Ambito buscarAmbitoVariable(String nombre) {
         for (Ambito a : pilaAmbitos) {
             if (a.valores.containsKey(nombre)) return a;
@@ -416,6 +447,7 @@ public class Interprete {
         return null;
     }
 
+    // Valores iniciales cuando una variable se declara sin '='
     private Object valorPorDefecto(String tipo) {
         switch (tipo) {
             case "ENTERO":   return 0;
@@ -426,6 +458,7 @@ public class Interprete {
         }
     }
 
+    // Convierte Integer a Double cuando el destino es DECIMAL
     private Object ajustarTipo(String tipo, Object valor) {
         if ("DECIMAL".equals(tipo) && valor instanceof Integer) {
             return ((Integer) valor).doubleValue();
@@ -433,6 +466,7 @@ public class Interprete {
         return valor;
     }
 
+    // Convierte el valor interno de Java al formato de salida de Zefiro (ej. true -> VERDADERO)
     private String formatearValor(Object val) {
         if (val == null) return "VACIO";
         if (val instanceof Boolean) {
@@ -441,6 +475,7 @@ public class Interprete {
         return val.toString();
     }
 
+    // Quita las comillas externas y traduce secuencias de escape (\n, \t, \", \\)
     private String desescaparCadena(String raw) {
         if (raw == null || raw.length() < 2) return "";
         String contenido = raw.substring(1, raw.length() - 1);

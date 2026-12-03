@@ -10,14 +10,14 @@ public class AnalizadorSemantico {
     public final TablaSimbolos tabla = new TablaSimbolos();
     public final List<String> errores = new ArrayList<>();
 
-    private String tipoRetornoActual = null;
-    private int profundidadCiclo = 0;
-    private int contadorBloques = 0;
+    private String tipoRetornoActual = null; // null cuando estamos fuera de una función
+    private int profundidadCiclo = 0;        // >0 si estamos dentro de MIENTRAS o PARA
+    private int contadorBloques = 0;         // Solo para dar nombres únicos a cada ámbito
 
     public void analizar(Nodo raiz) {
         if (raiz == null) return;
 
-        // Paso 1: registrar firmas de funciones para permitir llamadas en cualquier orden y recursión
+        // Paso 1: registrar primero todas las firmas para permitir llamadas en cualquier orden y recursión
         Nodo listaFunciones = raiz.buscarHijo("LISTA_FUNCIONES");
         if (listaFunciones != null) {
             for (Nodo fn : listaFunciones.hijos) {
@@ -25,6 +25,7 @@ public class AnalizadorSemantico {
                     registrarFirmaFuncion(fn);
                 }
             }
+            // Paso 1b: ahora sí validar el cuerpo interno de cada función
             for (Nodo fn : listaFunciones.hijos) {
                 if ("FUNCION".equals(fn.etiqueta)) {
                     analizarFuncion(fn);
@@ -32,23 +33,26 @@ public class AnalizadorSemantico {
             }
         }
 
-        // Paso 2: analizar el cuerpo principal del programa
+        // Paso 2: analizar el cuerpo principal del programa en el ámbito global
         Nodo listaSentencias = raiz.buscarHijo("LISTA_SENTENCIAS");
         if (listaSentencias != null) {
             analizarListaSentencias(listaSentencias);
         }
     }
 
+    // Registra el nombre, tipo de retorno y tipos de parámetros de una función en el ámbito global
     private void registrarFirmaFuncion(Nodo fn) {
-        if (fn.buscarHijo("ERROR_FUNCION") != null) return;
+        if (fn.buscarHijo("ERROR_FUNCION") != null) return; // Ignora funciones rotas por error sintáctico
 
         Nodo nodoTipo = fn.buscarHijo("TIPO");
         Nodo nodoId = fn.buscarHijo("ID");
         if (nodoTipo == null || nodoId == null) return;
 
+        // Las funciones se marcan como inicializadas desde su firma
         Simbolo symFn = new Simbolo(nodoId.valor, extraerTipo(nodoTipo), "FUNCION",
                                     "global", nodoId.linea, true);
 
+        // Guarda el orden y tipo de cada parámetro para validarlos al momento de llamarla
         Nodo listaParams = fn.buscarHijo("LISTA_PARAMETROS");
         if (listaParams != null) {
             for (Nodo param : listaParams.buscarHijos("PARAMETRO")) {
@@ -64,6 +68,7 @@ public class AnalizadorSemantico {
         }
     }
 
+    // Abre el ámbito de la función, declara sus parámetros, valida el cuerpo y revisa el RETORNAR
     private void analizarFuncion(Nodo fn) {
         if (fn.buscarHijo("ERROR_FUNCION") != null) return;
 
@@ -71,10 +76,11 @@ public class AnalizadorSemantico {
         Nodo nodoId = fn.buscarHijo("ID");
         if (nodoTipo == null || nodoId == null) return;
 
-        String tipoAnterior = tipoRetornoActual;
+        String tipoAnterior = tipoRetornoActual; // Guarda el estado previo por seguridad
         tipoRetornoActual = extraerTipo(nodoTipo);
-        tabla.entrarAmbito("fn_" + nodoId.valor);
+        tabla.entrarAmbito("fn_" + nodoId.valor); // Abre ámbito local exclusivo para esta función
 
+        // Declara cada parámetro como ya inicializado porque recibe valor al llamarse
         Nodo listaParams = fn.buscarHijo("LISTA_PARAMETROS");
         if (listaParams != null) {
             for (Nodo param : listaParams.buscarHijos("PARAMETRO")) {
@@ -93,19 +99,21 @@ public class AnalizadorSemantico {
 
         Nodo cuerpo = fn.buscarHijo("LISTA_SENTENCIAS");
         if (cuerpo != null) {
-            analizarListaSentencias(cuerpo);
+            analizarListaSentencias(cuerpo); // Valida todas las sentencias del cuerpo
         }
 
+        // Si la función no es VACIO, exige que todos los caminos posibles terminen con RETORNAR
         if (!"VACIO".equals(tipoRetornoActual) && !garantizaRetorno(cuerpo)) {
             agregarError(nodoId.linea, nodoId.columna,
                          "La función '" + nodoId.valor + "' debe retornar un valor de tipo " +
                          tipoRetornoActual + " en todos sus caminos.");
         }
 
-        tabla.salirAmbito();
+        tabla.salirAmbito(); // Cierra el ámbito de la función al terminar
         tipoRetornoActual = tipoAnterior;
     }
 
+    // Recorre todas las sentencias de un bloque en orden
     private void analizarListaSentencias(Nodo lista) {
         if (lista == null) return;
         for (Nodo s : lista.buscarHijos("SENTENCIA")) {
@@ -113,6 +121,7 @@ public class AnalizadorSemantico {
         }
     }
 
+    // Despacha cada sentencia al validador correspondiente según su etiqueta raíz
     private void analizarSentencia(Nodo s) {
         if (s.hijos.isEmpty()) return;
         Nodo principal = s.hijos.get(0);
@@ -129,6 +138,7 @@ public class AnalizadorSemantico {
             case "RETORNAR":        analizarRetornar(principal); break;
             case "ROMPER":
             case "CONTINUAR":
+                // Solo tienen sentido dentro de un ciclo activo (MIENTRAS o PARA)
                 if (profundidadCiclo == 0) {
                     agregarError(principal.linea, principal.columna,
                                  "'" + principal.etiqueta + "' solo puede usarse dentro de un ciclo (MIENTRAS o PARA).");
@@ -139,6 +149,7 @@ public class AnalizadorSemantico {
         }
     }
 
+    // Declara una o más variables del mismo tipo y valida la expresión inicial si existe
     private void analizarDeclaracion(Nodo decl) {
         Nodo nodoTipo = decl.buscarHijo("TIPO");
         Nodo listaVars = decl.buscarHijo("LISTA_VARS");
@@ -149,9 +160,10 @@ public class AnalizadorSemantico {
             Nodo nodoId = item.buscarHijo("ID");
             if (nodoId == null) continue;
 
+            // VAR_ITEM tiene 1 hijo (ID) si solo se declara, o 3 hijos (ID, '=', expr) si se inicializa
             boolean tieneInit = item.hijos.size() >= 3;
             if (tieneInit) {
-                String tipoExpr = inferirTipoExpresion(item.hijos.get(2));
+                String tipoExpr = inferirTipoExpresion(item.hijos.get(2)); // Infiere el tipo del valor inicial
                 if (!"ERROR".equals(tipoExpr) && !esCompatible(tipo, tipoExpr)) {
                     agregarError(nodoId.linea, nodoId.columna,
                                  "Tipo incompatible al inicializar '" + nodoId.valor + "': se esperaba " +
@@ -159,6 +171,7 @@ public class AnalizadorSemantico {
                 }
             }
 
+            // Registra la variable en la tabla de símbolos (marcando si ya quedó inicializada)
             Simbolo sym = new Simbolo(nodoId.valor, tipo, "VARIABLE",
                                       tabla.ambitoActual(), nodoId.linea, tieneInit);
             if (!tabla.declarar(sym)) {
@@ -168,15 +181,16 @@ public class AnalizadorSemantico {
         }
     }
 
+    // Verifica que la variable exista, que el tipo asignado sea compatible y la marca inicializada
     private void analizarAsignacion(Nodo asig) {
         if (asig.hijos.size() < 3) return;
-        Nodo nodoId = asig.hijos.get(0);
-        Nodo expr = asig.hijos.get(2);
+        Nodo nodoId = asig.hijos.get(0); // Lado izquierdo: nombre de variable
+        Nodo expr = asig.hijos.get(2);   // Lado derecho: expresión a asignar
 
         Simbolo sym = tabla.buscar(nodoId.valor);
         if (sym == null) {
             agregarError(nodoId.linea, nodoId.columna, "Variable '" + nodoId.valor + "' no declarada.");
-            inferirTipoExpresion(expr);
+            inferirTipoExpresion(expr); // Aun si falta la variable, valida la expresión derecha
             return;
         }
         if ("FUNCION".equals(sym.categoria)) {
@@ -191,13 +205,14 @@ public class AnalizadorSemantico {
                          "Tipo incompatible en asignación a '" + nodoId.valor + "': se esperaba " +
                          sym.tipo + " y se recibió " + tipoExpr + ".");
         }
-        sym.inicializada = true;
+        sym.inicializada = true; // Ya tiene valor asignado para usos posteriores
     }
 
     private void analizarCondicional(Nodo condNode) {
         if (condNode.buscarHijo("ERROR_CONDICIONAL") != null) return;
-        validarCondicionBooleana(condNode.hijos.get(2), "SI");
+        validarCondicionBooleana(condNode.hijos.get(2), "SI"); // hijos: SI, (, expr, ), ...
 
+        // Cada rama (SI y SINO) abre su propio ámbito independiente
         for (Nodo bloque : condNode.buscarHijos("LISTA_SENTENCIAS")) {
             tabla.entrarAmbito("si_" + (++contadorBloques));
             analizarListaSentencias(bloque);
@@ -205,6 +220,7 @@ public class AnalizadorSemantico {
         }
     }
 
+    // Valida condición booleana y analiza el cuerpo dentro de un nuevo ámbito y profundidadCiclo++
     private void analizarCicloMientras(Nodo ciclo) {
         if (ciclo.buscarHijo("ERROR_CICLO") != null) return;
         validarCondicionBooleana(ciclo.hijos.get(2), "MIENTRAS");
@@ -216,10 +232,12 @@ public class AnalizadorSemantico {
         tabla.salirAmbito();
     }
 
+    // Abre ámbito propio para la variable de control, valida init/condición/paso y luego el cuerpo
     private void analizarCicloPara(Nodo para) {
         if (para.buscarHijo("ERROR_CICLO_PARA") != null) return;
         tabla.entrarAmbito("para_" + (++contadorBloques));
 
+        // hijos de CICLO_PARA: PARA(0), ((1), init(2), ;(3), cond(4), ;(5), paso(6), )(7), cuerpo(8)...
         Nodo init = para.hijos.get(2);
         if ("DECLARACION".equals(init.etiqueta)) {
             analizarDeclaracion(init);
@@ -237,6 +255,7 @@ public class AnalizadorSemantico {
         tabla.salirAmbito();
     }
 
+    // Comprueba que la variable de LEER(id) exista y la marca como inicializada
     private void analizarLectura(Nodo lect) {
         Nodo nodoId = lect.buscarHijo("ID");
         if (nodoId == null) return;
@@ -253,6 +272,7 @@ public class AnalizadorSemantico {
         }
     }
 
+    // Valida la expresión de IMPRIMIR(...) y prohíbe imprimir llamadas a funciones VACIO
     private void analizarEscritura(Nodo esc) {
         if (esc.hijos.size() < 3) return;
         Nodo expr = esc.hijos.get(2);
@@ -262,6 +282,7 @@ public class AnalizadorSemantico {
         }
     }
 
+    // Verifica que RETORNAR esté dentro de una función y coincida con su tipo de retorno
     private void analizarRetornar(Nodo ret) {
         if (tipoRetornoActual == null) {
             agregarError(ret.linea, ret.columna, "'RETORNAR' solo puede usarse dentro de una función.");
@@ -269,6 +290,7 @@ public class AnalizadorSemantico {
         }
 
         if (ret.hijos.size() == 1) {
+            // RETORNAR; sin expresión solo es válido en funciones VACIO
             if (!"VACIO".equals(tipoRetornoActual)) {
                 agregarError(ret.linea, ret.columna,
                              "La función debe retornar un valor de tipo " + tipoRetornoActual + ".");
@@ -287,6 +309,7 @@ public class AnalizadorSemantico {
         }
     }
 
+    // Valida que la función exista, coincida el número y tipo de argumentos, y devuelve su tipo de retorno
     private String analizarLlamadaFuncion(Nodo llamada) {
         Nodo nodoId = llamada.buscarHijo("ID");
         if (nodoId == null) return "ERROR";
@@ -311,9 +334,10 @@ public class AnalizadorSemantico {
             agregarError(nodoId.linea, nodoId.columna,
                          "La función '" + nodoId.valor + "' espera " + sym.parametrosTipos.size() +
                          " argumento(s), pero recibió " + args.size() + ".");
-            return sym.tipo;
+            return sym.tipo; // Devuelve el tipo declarado para no provocar errores falsos en cascada
         }
 
+        // Verifica argumento por argumento en orden (permite promoción ENTERO -> DECIMAL)
         for (int i = 0; i < args.size(); i++) {
             String tipoEsperado = sym.parametrosTipos.get(i);
             String tipoReal = inferirTipoExpresion(args.get(i));
@@ -326,6 +350,7 @@ public class AnalizadorSemantico {
         return sym.tipo;
     }
 
+    // Recorre recursivamente una expresión y devuelve su tipo resultante (o "ERROR" si falla)
     private String inferirTipoExpresion(Nodo expr) {
         if (expr == null) return "ERROR";
 
@@ -360,10 +385,12 @@ public class AnalizadorSemantico {
                 return "ERROR";
         }
 
+        // Paréntesis: ( expr )
         if (expr.hijos.size() == 3 && "DEL_PAR_IZQ".equals(expr.hijos.get(0).etiqueta)) {
             return inferirTipoExpresion(expr.hijos.get(1));
         }
 
+        // Operadores unarios: NO expr, -expr
         if (expr.hijos.size() == 2) {
             String op = expr.hijos.get(0).etiqueta;
             String t = inferirTipoExpresion(expr.hijos.get(1));
@@ -394,6 +421,7 @@ public class AnalizadorSemantico {
             if ("ERROR".equals(t1) || "ERROR".equals(t2)) return "ERROR";
 
             switch (op) {
+                // Caso '+' con cadenas: permite concatenar texto con cualquier tipo distinto de VACIO
                 case "OP_SUMA":
                     if ("CADENA".equals(t1) || "CADENA".equals(t2)) {
                         if ("VACIO".equals(t1) || "VACIO".equals(t2)) {
@@ -408,6 +436,7 @@ public class AnalizadorSemantico {
                 case "OP_DIV":
                 case "OP_MOD":
                     if (esNumerico(t1) && esNumerico(t2)) {
+                        // Si cualquiera de los dos es DECIMAL, el resultado se promueve a DECIMAL
                         return ("DECIMAL".equals(t1) || "DECIMAL".equals(t2)) ? "DECIMAL" : "ENTERO";
                     }
                     agregarError(expr.linea, expr.columna,
@@ -418,6 +447,7 @@ public class AnalizadorSemantico {
                 case "OP_MENOR_IGUAL":
                 case "OP_MAYOR":
                 case "OP_MAYOR_IGUAL":
+                    // Comparaciones de orden solo aplican entre números y devuelven BOOLEANO
                     if (esNumerico(t1) && esNumerico(t2)) {
                         return "BOOLEANO";
                     }
@@ -427,6 +457,7 @@ public class AnalizadorSemantico {
 
                 case "OP_IGUAL":
                 case "OP_DIFERENTE":
+                    // Igualdad funciona entre números (incluso ENTERO vs DECIMAL) o entre tipos idénticos
                     if ((esNumerico(t1) && esNumerico(t2)) || t1.equals(t2)) {
                         return "BOOLEANO";
                     }
@@ -436,6 +467,7 @@ public class AnalizadorSemantico {
 
                 case "OP_Y":
                 case "OP_O":
+                    // Operadores lógicos Y/O exigen operandos BOOLEANO
                     if ("BOOLEANO".equals(t1) && "BOOLEANO".equals(t2)) {
                         return "BOOLEANO";
                     }
@@ -447,6 +479,7 @@ public class AnalizadorSemantico {
         return "ERROR";
     }
 
+    // Exige que la condición de SI, MIENTRAS o PARA evalúe a BOOLEANO
     private void validarCondicionBooleana(Nodo exprCond, String estructura) {
         String tipoCond = inferirTipoExpresion(exprCond);
         if (!"ERROR".equals(tipoCond) && !"BOOLEANO".equals(tipoCond)) {
@@ -455,6 +488,7 @@ public class AnalizadorSemantico {
         }
     }
 
+    // Comprueba que toda ruta de ejecución termine en RETORNAR (directo o en ambas ramas de SI/SINO)
     private boolean garantizaRetorno(Nodo lista) {
         if (lista == null) return false;
         for (Nodo s : lista.buscarHijos("SENTENCIA")) {
@@ -477,16 +511,19 @@ public class AnalizadorSemantico {
         return "ENTERO".equals(tipo) || "DECIMAL".equals(tipo);
     }
 
+    // Permite promoción implícita de ENTERO a DECIMAL (como int -> double en Java)
     private boolean esCompatible(String esperado, String real) {
         if (esperado.equals(real)) return true;
         return "DECIMAL".equals(esperado) && "ENTERO".equals(real);
     }
 
+    // Obtiene el texto del tipo ("ENTERO", "DECIMAL", etc.) desde el nodo TIPO
     private String extraerTipo(Nodo nodoTipo) {
         if (nodoTipo == null || nodoTipo.hijos.isEmpty()) return "ERROR";
         return nodoTipo.hijos.get(0).valor;
     }
 
+    // Formatea y guarda un error semántico con su línea y columna
     private void agregarError(int linea, int columna, String mensaje) {
         errores.add(String.format("Línea %-3d | Columna %-3d | %s", linea, columna, mensaje));
     }

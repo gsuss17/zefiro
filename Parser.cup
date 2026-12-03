@@ -1,23 +1,25 @@
 import java_cup.runtime.*;
 
 /**
- * Especificación gramatical LALR(1) para el lenguaje Zefiro (CUP).
- * Construye el Árbol de Sintaxis Abstracta (AST) y reporta errores sintácticos
- * con los tokens válidos esperados en el estado actual.
+ * Especificación gramatical LALR(1) (Analizador Sintáctico Ascendente con 1 token de Búsqueda hacia Adelante)
+ * para Zefiro usando CUP (Constructor de Analizadores Sintácticos para Java).
+ * Construye el Árbol de Sintaxis Abstracta (AST) y reporta los tokens esperados ante cada error.
  */
 parser code {:
-    public int erroresSintacticos = 0;
-    public Nodo raizAST = null;
+    public int erroresSintacticos = 0; // Contador total de errores sintácticos
+    public Nodo raizAST = null;        // Respaldo de la raíz del AST por si hubo recuperación de errores
 
+    // Se dispara automáticamente cada vez que el parser encuentra un token inesperado
     @Override
     public void syntax_error(Symbol s) {
         erroresSintacticos++;
+        // Obtiene el nombre simbólico del token inesperado para mostrarlo en el mensaje
         String nombreToken = (s.sym >= 0 && s.sym < sym.terminalNames.length)
                              ? sym.terminalNames[s.sym]
                              : ("TOKEN_" + s.sym);
         String lexema = (s.value != null) ? s.value.toString() : nombreToken;
 
-        java.util.List<Integer> idsEsperados = expected_token_ids();
+        java.util.List<Integer> idsEsperados = expected_token_ids(); // Tokens que CUP esperaba en este estado
         java.util.List<String> nombresEsperados = new java.util.ArrayList<>();
 
         for (int id : idsEsperados) {
@@ -51,12 +53,14 @@ parser code {:
         System.out.println("    Tokens válidos esperados en esta posición: [ " + listaEsperados + " ]");
     }
 
+    // Se dispara si ni siquiera las reglas "error" logran resincronizar la gramática
     @Override
     public void unrecovered_syntax_error(Symbol s) throws java.lang.Exception {
         System.out.println(" -> Error sintáctico fatal en Línea " + s.left + ", Columna " + s.right +
                            ". No se pudo recuperar el análisis.");
     }
 
+    // Convierte los nombres internos de sym.java a texto legible para el usuario
     private String describirToken(int id, String nombre) {
         switch (nombre) {
             case "PR_INICIO": return "'INICIO'";
@@ -111,6 +115,8 @@ parser code {:
 :};
 
 action code {:
+    // Auxiliares para armar los nodos del AST sin repetir código en cada producción
+    // Envuelve cualquier sentencia en un nodo SENTENCIA y agrega ';' si la regla lo lleva
     private Nodo crearSentencia(Nodo principal, int linea, int col, boolean conPuntoYComa) {
         Nodo n = new Nodo("SENTENCIA", linea, col);
         n.agregarHijo(principal);
@@ -120,6 +126,7 @@ action code {:
         return n;
     }
 
+    // Construye un nodo EXPRESION para operadores binarios: [izquierda, operador, derecha]
     private Nodo crearBinaria(Nodo e1, String token, String simbolo, Nodo e2, int linea, int col) {
         Nodo n = new Nodo("EXPRESION", linea, col);
         n.agregarHijo(e1);
@@ -128,6 +135,7 @@ action code {:
         return n;
     }
 
+    // Construye un nodo EXPRESION para operadores unarios (NO, -): [operador, operando]
     private Nodo crearUnaria(String token, String simbolo, Nodo e, int linea, int col) {
         Nodo n = new Nodo("EXPRESION", linea, col);
         n.agregarHijo(new Nodo(token, simbolo, linea, col));
@@ -137,6 +145,7 @@ action code {:
 
     private Nodo crearBloqueError(String etiqueta, String iniTok, String iniLex,
                                   String errTok, String finTok, String finLex, int linea, int col) {
+        // Se usa en bloques con error sintáctico para seguir analizando el resto del archivo
         Nodo n = new Nodo(etiqueta, linea, col);
         n.agregarHijo(new Nodo(iniTok, iniLex, linea, col));
         n.agregarHijo(new Nodo(errTok));
@@ -169,7 +178,7 @@ terminal String LIT_ENTERO;
 terminal String LIT_DECIMAL;
 terminal String LIT_CADENA;
 
-terminal MENOS_UNARIO;
+terminal MENOS_UNARIO;  // Terminal virtual: solo sirve para dar mayor precedencia al '-' unario
 
 /* --- No Terminales --- */
 non terminal Nodo programa;
@@ -194,7 +203,7 @@ precedence right MENOS_UNARIO;
 
 start with programa;
 
-/* --- Reglas Gramaticales --- */
+/* --- Estructura Principal del Programa (INICIO ... FIN;) --- */
 programa ::=
     PR_INICIO:ini ID:id DEL_P_COMA lista_funciones_opt:lf lista_sentencias_opt:ls PR_FIN DEL_P_COMA
     {:
@@ -211,6 +220,7 @@ programa ::=
     :}
 ;
 
+/* --- Declaración de Funciones y Parámetros --- */
 lista_funciones_opt ::=
     lista_funciones:lf {: RESULT = lf; :}
     | /* vacío */      {: RESULT = null; :}
@@ -292,9 +302,11 @@ parametro ::=
     :}
 ;
 
+/* --- Bloques de Sentencias --- */
 lista_sentencias_opt ::=
     lista_sentencias:ls {: RESULT = ls; :}
-    | /* vacío */       {: RESULT = new Nodo("LISTA_SENTENCIAS"); :}
+    | /* vacío: devuelve nodo vacío para evitar nulls en semántico e intérprete */
+                        {: RESULT = new Nodo("LISTA_SENTENCIAS"); :}
 ;
 
 lista_sentencias ::=
@@ -326,6 +338,7 @@ sentencia ::=
     | error DEL_P_COMA            {: RESULT = crearSentencia(new Nodo("ERROR_SINTACTICO"), 0, 0, true); :}
 ;
 
+/* --- Tipos, Declaraciones y Asignaciones --- */
 tipo ::=
     PR_TIPO_ENT:t
     {:
@@ -420,6 +433,7 @@ asignacion ::=
     :}
 ;
 
+/* --- Control de Flujo (SI/SINO, MIENTRAS, PARA) --- */
 condicional ::=
     PR_SI:si DEL_PAR_IZQ expresion:cond DEL_PAR_DER lista_sentencias_opt:ls PR_FINSI DEL_P_COMA
     {:
@@ -503,6 +517,7 @@ para_init ::=
     | asignacion:a {: RESULT = a; :}
 ;
 
+/* --- Entrada/Salida, Retorno y Llamadas a Función --- */
 lectura ::=
     PR_LEER:l DEL_PAR_IZQ ID:id DEL_PAR_DER
     {:
@@ -589,6 +604,7 @@ lista_argumentos ::=
     :}
 ;
 
+/* --- Expresiones (aritméticas, relacionales, lógicas, unarias y literales) --- */
 expresion ::=
     expresion:e1 OP_SUMA expresion:e2         {: RESULT = crearBinaria(e1, "OP_SUMA", "+", e2, e1left, e1right); :}
     | expresion:e1 OP_RESTA expresion:e2      {: RESULT = crearBinaria(e1, "OP_RESTA", "-", e2, e1left, e1right); :}
