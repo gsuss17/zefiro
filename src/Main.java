@@ -12,7 +12,7 @@ import java_cup.runtime.Symbol;
  */
 public class Main {
     public static void main(String[] args) {
-        String archivoFuente = "becas.zefiro"; // Archivo por defecto si no se pasa ninguno por consola
+        String archivoFuente = "ejemplos/becas.zefiro"; // Archivo por defecto si no se pasa ninguno por consola
         boolean soloCompilar = false;          // Si es true, omite la fase de ejecución
 
         // Permite pasar otro archivo .zefiro y/o la bandera --solo-compilar
@@ -166,7 +166,11 @@ public class Main {
             arbolSintactico.imprimirConsola("", true);
 
             try {
-                String archivoDot = "arbol_ast.dot";
+                File dirSalida = new File("out");
+                if (!dirSalida.exists()) {
+                    dirSalida.mkdirs();
+                }
+                String archivoDot = "out/arbol_ast.dot";
                 arbolSintactico.exportarDot(archivoDot);
                 System.out.println("\n[AST EXPORTADO] Archivo Graphviz generado correctamente: " + archivoDot);
             } catch (Exception ex) {
